@@ -2,6 +2,13 @@
 
 lmclient is a scriptable protocol client built as one native executable (Java, Maven, GraalVM native image): JDBC databases plus Redis, mail, message queues, MQTT and MongoDB. It is driven by lmctl/lmscript programs in `examples/`.
 
+## Relationships
+
+```repo-map
+repo: lmctl-ai/lmclient
+depends_on: lmctl-ai/lmcode-java   # sdk.lock pin
+```
+
 ## Start here
 
 Read [durable-memory/index.md](durable-memory/index.md) first (architecture, validation, native size, host flags), then README.md.
