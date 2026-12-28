@@ -9,3 +9,4 @@
 - [AWT Toolkit guard: Desktop substitution](awt-toolkit-guard-2026-10-29.md)
 - [Host flag cutover](host-flags.md)
 - [Standard REST and CLI interfaces (`lmcode_std_v3`)](std-rest-and-cli-interfaces.md)
+- [Database navigation (`lmclient db`)](db-navigation-2026-12-28.md)

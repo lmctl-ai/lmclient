@@ -1,6 +1,7 @@
 # PostgreSQL network checks
 
-PostgreSQL uses lmclient's JDBC commands, not a separate area command. The network
+PostgreSQL uses lmclient's JDBC commands, not a separate area command. Schema navigation (`lmclient db`)
+is described in [db.md](db.md). The network
 suite exercises SELECT 1, CREATE TABLE/INSERT, CSV and JSON reads, column metadata,
 EXPLAIN, and JSONB/UUID values, followed by DROP cleanup.
 

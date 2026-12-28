@@ -89,6 +89,9 @@ for driver, prefix in (("postgres", "LMCLIENT_POSTGRES"), ("sqlserver", "LMCLIEN
     print(f"{driver}: PASS")
 if not configured:
     print("network checks: SKIP (no server URLs configured)")
+else:
+    # Schema navigation has dialect-specific SQL, so run it wherever a real server is available.
+    subprocess.run([sys.executable, str(Path(__file__).with_name("test-db.py")), sys.argv[1]], check=True, timeout=600)
 
 # Additive, cross-platform PostgreSQL wire tier. Keep configured PostgreSQL and
 # SQL Server checks above intact; an optional lmmock skip must not bypass them.

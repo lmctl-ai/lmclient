@@ -62,9 +62,11 @@ public final class Database implements AutoCloseable {
     private final int maxRows;
     private final int maxCellBytes;
     private final long engineMemoryLimitBytes;
+    private final int queryTimeoutSeconds;
     private boolean closed;
 
-    private Database(Connection connection, int maxRows, int maxCellBytes, long engineMemoryLimitBytes) {
+    private Database(Connection connection, int maxRows, int maxCellBytes, long engineMemoryLimitBytes, int queryTimeoutSeconds) {
+        this.queryTimeoutSeconds = queryTimeoutSeconds;
         this.connection = connection;
         this.maxRows = maxRows;
         this.maxCellBytes = maxCellBytes;
@@ -78,7 +80,8 @@ public final class Database implements AutoCloseable {
         if (properties != null) p.putAll(properties);
         int rows = positiveInt(p, "lmclient.maxRows", DEFAULT_MAX_ROWS);
         int bytes = positiveInt(p, "lmclient.maxCellBytes", DEFAULT_MAX_CELL_BYTES);
-        p.remove("lmclient.maxRows"); p.remove("lmclient.maxCellBytes");
+        int timeout = positiveInt(p, "lmclient.queryTimeoutSeconds", DEFAULT_QUERY_TIMEOUT_SECONDS);
+        p.remove("lmclient.maxRows"); p.remove("lmclient.maxCellBytes"); p.remove("lmclient.queryTimeoutSeconds");
         Connection connection = null;
         try {
             DriverManager.setLoginTimeout(DEFAULT_QUERY_TIMEOUT_SECONDS);
@@ -86,7 +89,7 @@ public final class Database implements AutoCloseable {
             long budget = memoryBudgetBytes();
             long engineLimit = Math.max(1024L * 1024, budget / 8);
             configureEngineMemoryLimit(connection, engineLimit);
-            return new Database(connection, rows, bytes, engineLimit);
+            return new Database(connection, rows, bytes, engineLimit, timeout);
         } catch (SQLException e) {
             closeQuietly(connection);
             throw DatabaseException.from(e);
@@ -137,7 +140,7 @@ public final class Database implements AutoCloseable {
         if (rowLimit <= 0) throw new IllegalArgumentException("maxRows must be positive");
         try (Statement statement = connection.createStatement()) {
             int effectiveLimit = Math.min(rowLimit, maxRows);
-            statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT_SECONDS);
+            statement.setQueryTimeout(queryTimeoutSeconds);
             statement.setMaxRows(effectiveLimit == Integer.MAX_VALUE ? effectiveLimit : effectiveLimit + 1);
             boolean result = statement.execute(sql);
             if (result) return read(statement.getResultSet(), effectiveLimit);
@@ -154,7 +157,7 @@ public final class Database implements AutoCloseable {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             bind(statement, parameters);
             int effectiveLimit = Math.min(rowLimit, maxRows);
-            statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT_SECONDS);
+            statement.setQueryTimeout(queryTimeoutSeconds);
             statement.setMaxRows(effectiveLimit == Integer.MAX_VALUE ? effectiveLimit : effectiveLimit + 1);
             boolean result = statement.execute();
             return result ? read(statement.getResultSet(), effectiveLimit)
@@ -243,12 +246,19 @@ public final class Database implements AutoCloseable {
             } finally { try { xml.free(); } catch (SQLException ignored) { } }
         } else if (value instanceof org.postgresql.util.PGobject postgresValue) {
             value = postgresValue.getValue();
+        } else if (value instanceof java.sql.Array array) {
+            // pgjdbc renders the server's own array literal; other drivers have no useful toString.
+            value = array instanceof org.postgresql.jdbc.PgArray ? array.toString() : arrayText(array.getArray());
         } else if (value instanceof java.util.UUID uuid) {
             value = uuid.toString();
         }
         Object safe = safeValue(value);
         budget.add(estimateBytes(safe));
         return safe;
+    }
+
+    private static String arrayText(Object elements) {
+        return elements instanceof Object[] objects ? java.util.Arrays.deepToString(objects) : String.valueOf(elements);
     }
 
     private String readText(Reader reader) throws SQLException {
@@ -313,7 +323,7 @@ public final class Database implements AutoCloseable {
         return metadata("getImportedKeys", new String[]{"PKTABLE_SCHEM", "PKTABLE_NAME", "PKCOLUMN_NAME", "FKTABLE_SCHEM", "FKTABLE_NAME", "FKCOLUMN_NAME", "FK_NAME", "KEY_SEQ"}, schema, table);
     }
 
-    private boolean isSqlite() {
+    boolean isSqlite() {
         try { return connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("sqlite"); }
         catch (SQLException e) { throw DatabaseException.from(e); }
     }
@@ -372,7 +382,7 @@ public final class Database implements AutoCloseable {
 
     private QueryResult explainSqlServer(String sql) throws SQLException {
         try (Statement statement = connection.createStatement()) {
-            statement.setQueryTimeout(DEFAULT_QUERY_TIMEOUT_SECONDS);
+            statement.setQueryTimeout(queryTimeoutSeconds);
             statement.execute("SET SHOWPLAN_XML ON");
             try (ResultSet result = statement.executeQuery(sql)) { return read(result, maxRows); }
             finally { try { statement.execute("SET SHOWPLAN_XML OFF"); } catch (SQLException ignored) { /* preserve plan error */ } }
@@ -469,6 +479,7 @@ public final class Database implements AutoCloseable {
         catch (IOException e) { throw new DatabaseException("cannot write export"); }
     }
     public static String table(QueryResult result) { return ResultFormats.table(result); }
+    public static String record(QueryResult result) { return ResultFormats.record(result); }
     public static String csv(QueryResult result) { return ResultFormats.csv(result); }
     public static String json(QueryResult result) { return ResultFormats.json(result); }
 

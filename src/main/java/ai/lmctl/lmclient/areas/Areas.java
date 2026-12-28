@@ -15,6 +15,7 @@ public final class Areas {
     }
 
     public static final Map<String, AreaMain> REGISTRY = Map.of(
+        "db", DbArea::run,
         "redis", RedisArea::run,
         "mail", MailArea::run,
         "queue", QueueArea::run,

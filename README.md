@@ -70,6 +70,15 @@ Each area has a page under [docs/areas/](docs/areas/) and a runnable
 | `mqtt` | MQTT | `lmclient mqtt pub --url tcp://127.0.0.1:1883 --topic demo --message hello --qos 1` |
 | `mongo` | MongoDB | `lmclient mongo find --url mongodb://127.0.0.1:27017 --db shop --collection orders --filter '{"qty":{"$gt":5}}'` |
 
+Database navigation follows primary and foreign keys without writing SQL; see
+[docs/areas/db.md](docs/areas/db.md):
+
+```sh
+lmclient db tables --url jdbc:sqlite:app.db --sort rows --exact
+lmclient db head orders --url jdbc:sqlite:app.db --limit 3
+lmclient db follow orders --url jdbc:sqlite:app.db --where id=1042 --to order_line,product
+```
+
 AWS services are covered by the sibling repository lmaws; HTTP APIs and LLM
 providers by lmconn.
 

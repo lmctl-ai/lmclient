@@ -10,7 +10,7 @@ python3 tests/check-host-flags.py sha256:bc50acc669dde4a0818adfc40592c5917dcb928
 "$deadline" 30 python3 scripts/test-native-resources.py
 "$deadline" 30 python3 scripts/test-lmmock-harness.py
 "$deadline" 300 python3 scripts/test-cli.py
-for area in redis mail queue mqtt mongo cred http oauth llm github kafka network; do
+for area in db redis mail queue mqtt mongo cred http oauth llm github kafka network; do
   "$deadline" 600 python3 "scripts/test-$area.py" "target/lmclient-$(cat VERSION)-all.jar"
 done
 if [[ -n "${LMCLIENT_NATIVE_BINARY:-}" ]]; then

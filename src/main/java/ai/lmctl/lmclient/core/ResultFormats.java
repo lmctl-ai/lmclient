@@ -60,10 +60,24 @@ final class ResultFormats {
         if (!result.isQuery()) return "+--------------+\n| update_count |\n+--------------+\n| " + String.format("%-12s", result.updateCount()) + " |\n+--------------+\n";
         int n = result.columns().size(); int[] widths = new int[n];
         for (int i = 0; i < n; i++) widths[i] = result.columns().get(i).length();
-        for (List<Object> row : result.rows()) for (int i = 0; i < n; i++) widths[i] = Math.min(80, Math.max(widths[i], String.valueOf(row.get(i)).length()));
+        for (List<Object> row : result.rows()) for (int i = 0; i < n; i++) widths[i] = Math.min(80, Math.max(widths[i], cellText(row.get(i)).length()));
         StringBuilder b = new StringBuilder(); separator(b, widths); line(b, result.columns(), widths); separator(b, widths);
         for (List<Object> row : result.rows()) line(b, row, widths); separator(b, widths); return b.toString();
     }
+    private static String cellText(Object value) {
+        return value instanceof byte[] bytes ? java.util.HexFormat.of().formatHex(bytes) : String.valueOf(value);
+    }
+    /** One "column: value" line per cell; readable for tables too wide for a grid. */
+    static String record(Database.QueryResult result) {
+        int width = result.columns().stream().mapToInt(String::length).max().orElse(1);
+        StringBuilder b = new StringBuilder();
+        for (int r = 0; r < result.rows().size(); r++) {
+            b.append("-- row ").append(r + 1).append('\n');
+            for (int c = 0; c < result.columns().size(); c++)
+                b.append(String.format("%-" + width + "s", result.columns().get(c))).append(" : ").append(cellText(result.rows().get(r).get(c))).append('\n');
+        }
+        return b.toString();
+    }
     private static void separator(StringBuilder b, int[] widths) { b.append('+'); for (int w : widths) b.append("-".repeat(w + 2)).append('+'); b.append('\n'); }
-    private static void line(StringBuilder b, List<?> row, int[] widths) { b.append('|'); for (int i = 0; i < widths.length; i++) { String s = String.valueOf(row.get(i)); if (s.length() > widths[i]) s = s.substring(0, widths[i]); b.append(' ').append(String.format("%-" + widths[i] + "s", s)).append(" |"); } b.append('\n'); }
+    private static void line(StringBuilder b, List<?> row, int[] widths) { b.append('|'); for (int i = 0; i < widths.length; i++) { String s = cellText(row.get(i)); if (s.length() > widths[i]) s = s.substring(0, widths[i]); b.append(' ').append(String.format("%-" + widths[i] + "s", s)).append(" |"); } b.append('\n'); }
 }
