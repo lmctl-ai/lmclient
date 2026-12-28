@@ -9,7 +9,7 @@ DuckDB.
 
 | Command | Answers |
 | --- | --- |
-| `db tables [--schema S] [--like TEXT] [--sort name\|rows\|bytes\|refs] [--exact]` | What is here, how big is it, how connected is it |
+| `db tables [--schema S] [--like TEXT] [--kind table\|view] [--sort name\|rows\|bytes\|refs] [--exact]` | What is here, how big is it, how connected is it |
 | `db find TEXT` | Which tables and columns have TEXT in their name |
 | `db describe TABLE` | Columns, primary key position, foreign key targets |
 | `db head TABLE [--where COND]... [--order [-]COLUMN] [--limit N]` | First rows, 10 by default |
@@ -57,6 +57,8 @@ stderr. Exit codes are 0, 2 for usage and 3 for a database failure.
 - Row counts are engine estimates unless `--exact` is given. Null means unknown:
   PostgreSQL has no estimate before the first ANALYZE, SQLite never has one, and
   only PostgreSQL and SQL Server report bytes.
+- A table or view that cannot be counted with `--exact` gets a null count and a
+  warning on stderr; the rest of the list is unaffected.
 - Only declared constraints are followed. A schema that relies on naming
   conventions instead of foreign keys shows no edges.
 - `related` counts and `profile` scans can be slow on large tables; raise

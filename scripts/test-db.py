@@ -88,6 +88,14 @@ def listing(engine, ok, rows, usage, base, scope, raw):
     assert [r["id"] for r in rows("head", "agent", "--where", "boss is not null", "--where", "id!=2")] == [3]
     assert [r["id"] for r in rows("head", "site", "--where", "opened>2020-12-31")] == [2]
 
+    if engine in ("h2", "postgres", "sqlserver"):  # The other engines return null for a division by zero.
+        assert raw("--sql", "CREATE VIEW broken AS SELECT id FROM site WHERE 1 / (id - id) = 1")[0] == 0
+        code, out, err = raw("db", "tables", "--exact", "--format", "csv", *scope)
+        assert code == 0 and "cannot count" in err and "broken" in err.lower() and out.lower().count("\n") >= 7, (engine, out, err)
+        assert [r["table"].lower() for r in rows("tables", "--kind", "view", *scope)] == ["broken"]
+        assert "broken" not in [r["table"].lower() for r in rows("tables", "--kind", "table", *scope)]
+        usage("must be table or view", "tables", "--kind", "index")
+
 def following(engine, ok, rows, usage, base, scope, raw):
     refs = rows("refs", "agent")
     assert sorted((r["direction"], base(r["table"])) for r in refs) == [("in", "agent"), ("in", "shift"), ("out", "agent"), ("out", "site"), ("out", "site")], (engine, refs)

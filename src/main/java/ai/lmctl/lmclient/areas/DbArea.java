@@ -23,7 +23,7 @@ public final class DbArea {
     /** Command -> accepted options and the number of positional arguments (minimum, maximum). */
     private record Command(int minimum, int maximum, Set<String> options) {}
     private static final Map<String, Command> COMMANDS = Map.of(
-        "tables", new Command(0, 0, Set.of("--schema", "--like", "--exact", "--sort")),
+        "tables", new Command(0, 0, Set.of("--schema", "--like", "--kind", "--exact", "--sort")),
         "describe", new Command(1, 1, Set.of()),
         "head", new Command(1, 1, Set.of("--where", "--order", "--limit")),
         "refs", new Command(1, 1, Set.of()),
@@ -70,6 +70,9 @@ public final class DbArea {
         int timeout = number(options, "--timeout", Database.DEFAULT_QUERY_TIMEOUT_SECONDS, 3600);
         if (args[0].equals("follow") && !options.containsKey("--to")) throw new IllegalArgumentException("db follow requires --to TABLE[,TABLE...]");
 
+        String kind = options.get("--kind");
+        if (kind != null && !kind.equals("table") && !kind.equals("view")) throw new IllegalArgumentException("--kind must be table or view");
+
         String url = options.getOrDefault("--url", Env.get("LMCLIENT_URL"));
         Credentials.validateUrl(url);
         Drivers.register();
@@ -81,7 +84,7 @@ public final class DbArea {
             var navigator = new Navigator(database);
             var first = names.isEmpty() || args[0].equals("find") ? null : navigator.resolve(names.get(0));
             page = switch (args[0]) {
-                case "tables" -> whole(navigator.tables(options.get("--schema"), options.get("--like"), options.containsKey("--exact"), options.getOrDefault("--sort", "name")));
+                case "tables" -> whole(navigator.tables(options.get("--schema"), options.get("--like"), kind, options.containsKey("--exact"), options.getOrDefault("--sort", "name")));
                 case "describe" -> whole(navigator.describe(first));
                 case "head" -> navigator.head(first, where, options.get("--order"), limit);
                 case "refs" -> whole(navigator.refs(first));
@@ -93,6 +96,7 @@ public final class DbArea {
                 case "graph" -> whole(navigator.graph(first, depth));
                 default -> throw new IllegalStateException("unhandled db command");
             };
+            navigator.warnings().forEach(warning -> System.err.println("lmclient: " + warning));
         }
         String text = switch (format) {
             case "json" -> "{\"ok\":true,\"result\":{\"truncated\":" + page.truncated() + ",\"rows\":" + Database.json(page.result()).strip() + "}}\n";
@@ -122,7 +126,7 @@ public final class DbArea {
     private static void usage() {
         System.out.println("""
             lmclient db: navigate a database through its constraint metadata (generates SELECT statements only)
-            lmclient db tables [--schema S] [--like TEXT] [--sort name|rows|bytes|refs] [--exact]
+            lmclient db tables [--schema S] [--like TEXT] [--kind table|view] [--sort name|rows|bytes|refs] [--exact]
             lmclient db find TEXT                       tables and columns whose name contains TEXT
             lmclient db describe TABLE                  columns, primary key, foreign key targets
             lmclient db head TABLE [--where COND]... [--order [-]COLUMN] [--limit N]

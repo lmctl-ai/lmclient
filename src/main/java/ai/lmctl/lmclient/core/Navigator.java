@@ -59,6 +59,7 @@ public final class Navigator {
     private final String currentSchema;
     private final Map<TableId, Table> tables = new TreeMap<>();
     private final List<Fk> foreignKeys = new ArrayList<>();
+    private final List<String> warnings = new ArrayList<>();
 
     public Navigator(Database database) {
         this.database = database;
@@ -210,13 +211,17 @@ public final class Navigator {
 
     // ---- commands
 
+    /** Problems that left a figure unknown without failing the command. */
+    public List<String> warnings() { return List.copyOf(warnings); }
+
     /** Tables with row counts, sizes and foreign-key degree. Unknown figures are null, never zero. */
-    public Database.QueryResult tables(String schema, String like, boolean exact, String sort) {
+    public Database.QueryResult tables(String schema, String like, String kind, boolean exact, String sort) {
         Map<TableId, Object[]> statistics = statistics();
         List<List<Object>> rows = new ArrayList<>();
         for (Table table : tables.values()) {
             if (schema != null && !schema.equalsIgnoreCase(table.id.schema())) continue;
             if (like != null && !contains(table.id.name(), like)) continue;
+            if (kind != null && table.type.contains("VIEW") != kind.equals("view")) continue;
             Object[] figures = statistics.getOrDefault(table.id, new Object[]{null, null});
             Object count = exact ? count(table.id) : figures[0];
             long out = foreignKeys.stream().filter(fk -> fk.child().equals(table.id)).count();
@@ -231,7 +236,11 @@ public final class Navigator {
         return new Database.QueryResult(List.of("schema", "table", "type", exact ? "rows" : "rows_estimate", "bytes", "columns", "fk_out", "fk_in"), rows, -1);
     }
 
-    private Object count(TableId id) { return database.query("SELECT COUNT(*) FROM " + quoted(id)).rows().get(0).get(0); }
+    private Object count(TableId id) {
+        // A broken view must not hide the counts of everything else.
+        try { return database.query("SELECT COUNT(*) FROM " + quoted(id)).rows().get(0).get(0); }
+        catch (DatabaseException e) { warnings.add("cannot count " + id + ": " + e.getMessage()); return null; }
+    }
 
     private Map<TableId, Object[]> statistics() {
         String sql;
