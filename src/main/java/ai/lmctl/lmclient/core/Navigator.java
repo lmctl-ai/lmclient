@@ -333,10 +333,21 @@ public final class Navigator {
         List<Hop> candidates = hops(from).stream().filter(h -> h.to().equals(to))
                 .filter(h -> parts.length < 2 || h.fk().name().equalsIgnoreCase(parts[1]))
                 .filter(h -> parts.length < 3 || h.out() == parts[2].equals("out")).toList();
-        if (candidates.isEmpty()) throw new IllegalArgumentException("no foreign key connects " + from + " and " + step + " (try: db path " + from + " " + to + ")");
+        if (candidates.isEmpty()) throw new IllegalArgumentException("no foreign key connects " + from + " and " + step + route(from, to));
         if (candidates.size() > 1) throw new IllegalArgumentException("several foreign keys connect " + from + " and " + to + "; choose one of: "
                 + String.join(" ", candidates.stream().map(h -> parts[0] + ":" + h.fk().name() + ":" + (h.out() ? "out" : "in") + "(" + String.join(",", h.fk().childColumns()) + ")").toList()));
         return candidates.get(0);
+    }
+
+    /** What to try when two tables are not directly connected: the tables of the shortest path, or of each if there are several. */
+    private String route(TableId from, TableId to) {
+        if (from.equals(to)) return "";
+        Set<String> routes = new LinkedHashSet<>();
+        for (List<Hop> path : shortest(from, Set.of(to), edges(List.of()), 50))
+            routes.add(String.join(",", path.stream().map(hop -> hop.to().toString()).toList()));
+        if (routes.isEmpty()) return ", directly or through other tables";
+        return " directly; try these steps:" + String.join("", routes.stream().limit(10).map(route -> "\n  --to " + route).toList())
+                + (routes.size() > 10 ? "\n  and more; see: db path " + from + " " + to : "");
     }
 
     /** Nested EXISTS from the destination (alias t) back to the filtered starting rows; no duplicates. */

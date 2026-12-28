@@ -130,6 +130,10 @@ def following(engine, ok, rows, usage, base, scope, raw):
     assert len(rows("related", "agent", "--where", "id=1", "--all")) == 5
 
     usage("several foreign keys", "follow", "agent", "--to", "site")
+    # Not directly connected: the message gives the steps in between, unless there is no route.
+    hint = raw("db", "follow", "agent", "--to", "activity")[2]
+    assert "directly; try these steps:" in hint and [base(t) for t in hint.split("--to ")[1].split()[0].split(",")] == ["shift", "activity"], (engine, hint)
+    usage("directly or through other tables", "follow", "lonely", "--to", "site")
     follow = lambda *args: sorted(r["id"] for r in rows("follow", *args))
     assert follow("agent", "--where", "id=2", "--to", "site:" + fk["work_site"]) == [2]
     assert follow("agent", "--where", "id=2", "--to", "site:" + fk["home_site"]) == [1]

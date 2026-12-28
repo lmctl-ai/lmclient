@@ -16,7 +16,7 @@ DuckDB.
 | `db profile TABLE [--where COND]...` | Nulls, distinct values, minimum and maximum per column |
 | `db refs TABLE` | Foreign keys held by the table (`out`) and pointing at it (`in`) |
 | `db related TABLE [--where COND]... [--all]` | For the selected rows, how many rows sit behind each foreign key |
-| `db follow TABLE [--where COND]... --to STEP[,STEP...]` | The related rows themselves, any number of hops away |
+| `db follow TABLE [--where COND]... --to STEP[,STEP...]` | The related rows themselves, any number of hops away. If a step is not directly connected, the error names the steps in between |
 | `db join FIELDS [--where TABLE.COND]... [--via CHAIN]... [--avoid NAMES] [--brief]` | The fields you want, given the fields you know |
 | `db path TABLE TABLE [--avoid NAMES] [--limit N]` | Shortest foreign key paths, each with a ready-to-run join |
 | `db graph [TABLE] [--depth N] [--format mermaid]` | Foreign keys as edges, or as a Mermaid ER diagram |
