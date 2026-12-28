@@ -61,6 +61,10 @@ def exercise(driver, url, user, password, execute=run):
         columns = execute(driver, url, user, password, "--metadata", "columns", "--table", table, "--format", "json")
         if "label" not in columns.lower():
             raise RuntimeError(f"{driver} metadata mismatch")
+        if execute is run:  # The mock server has no catalog to list indexes from.
+            indexes = json.loads(run(driver, url, user, password, "--metadata", "indexes", "--table", table, "--format", "json"))
+            if not any(str({k.lower(): v for k, v in row.items()}["column_name"]).lower() == "id" for row in indexes):
+                raise RuntimeError(f"{driver} index metadata mismatch")
         execute(driver, url, user, password, "--explain", f"SELECT id FROM {quoted}")
         if driver == "postgres":
             typed = json.loads(execute(driver,url,user,password,"--sql",

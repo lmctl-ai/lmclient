@@ -109,6 +109,11 @@ def listing(engine, ok, rows, usage, base, scope, raw):
     again = json.loads(raw("db", "dump", "--rows", "none", *scope)[1])
     assert again["tables"] == dump["tables"] and again["snapshot"]["rows"] == {}
     usage("--rows must be", "dump", "--rows", "some")
+    if engine in ("postgres", "sqlserver"):  # A unique index with a condition is not the same promise as a unique key.
+        assert raw("--sql", "CREATE UNIQUE INDEX lonely_part ON lonely(id) WHERE id > 5")[0] == 0
+        again = json.loads(raw("db", "dump", "--rows", "none", *scope)[1])
+        partial = next(t for t in again["tables"] if base(t["table"]) == "lonely")["unique"]
+        assert [u["name"] for u in partial] == ["lonely_part"] and "5" in partial[0]["where"], (engine, partial)
 
     if engine in ("h2", "postgres", "sqlserver"):  # The other engines return null for a division by zero.
         assert raw("--sql", "CREATE VIEW broken AS SELECT id FROM site WHERE 1 / (id - id) = 1")[0] == 0

@@ -315,6 +315,15 @@ public final class Database implements AutoCloseable {
         return metadata("getPrimaryKeys", new String[]{"TABLE_SCHEM", "TABLE_NAME", "PK_NAME", "COLUMN_NAME", "KEY_SEQ"}, schema, table);
     }
     public QueryResult indexes(String schema, String table) {
+        ensureOpen();
+        // The SQL Server driver answers getIndexInfo through the JDK's CachedRowSet, which native builds do not contain.
+        if (isProduct("sql server")) return query("""
+                SELECT s.name AS TABLE_SCHEM, o.name AS TABLE_NAME, i.name AS INDEX_NAME, c.name AS COLUMN_NAME,
+                  CASE i.is_unique WHEN 1 THEN 0 ELSE 1 END AS NON_UNIQUE, k.key_ordinal AS ORDINAL_POSITION
+                FROM sys.indexes i JOIN sys.index_columns k ON k.object_id = i.object_id AND k.index_id = i.index_id AND k.key_ordinal > 0
+                JOIN sys.columns c ON c.object_id = k.object_id AND c.column_id = k.column_id
+                JOIN sys.objects o ON o.object_id = i.object_id JOIN sys.schemas s ON s.schema_id = o.schema_id
+                WHERE o.name = ? AND s.name = COALESCE(?, s.name) ORDER BY NON_UNIQUE, INDEX_NAME, ORDINAL_POSITION""", java.util.Arrays.asList(table, schema), maxRows);
         return metadata("getIndexInfo", new String[]{"TABLE_SCHEM", "TABLE_NAME", "INDEX_NAME", "COLUMN_NAME", "NON_UNIQUE", "ORDINAL_POSITION"}, schema, table);
     }
     public QueryResult foreignKeys(String schema, String table) {
@@ -323,8 +332,9 @@ public final class Database implements AutoCloseable {
         return metadata("getImportedKeys", new String[]{"PKTABLE_SCHEM", "PKTABLE_NAME", "PKCOLUMN_NAME", "FKTABLE_SCHEM", "FKTABLE_NAME", "FKCOLUMN_NAME", "FK_NAME", "KEY_SEQ"}, schema, table);
     }
 
-    boolean isSqlite() {
-        try { return connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("sqlite"); }
+    boolean isSqlite() { return isProduct("sqlite"); }
+    private boolean isProduct(String name) {
+        try { return connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains(name); }
         catch (SQLException e) { throw DatabaseException.from(e); }
     }
     private QueryResult sqliteForeignKeys(String table) {

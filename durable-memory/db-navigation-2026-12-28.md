@@ -33,6 +33,7 @@ Added 2026-12-28. Usage is in [docs/areas/db.md](../docs/areas/db.md).
   (`@lmctl-ai/lmctl@0.2.448` through `LMMOCK_LMSCRIPT_JS`). With a newer `lmscript`
   on PATH they fail with "Unknown option --no-preflight".
 - DuckDB does not report unique constraints through JDBC; `dump` reads `duckdb_constraints()`.
+- The SQL Server driver answers `getIndexInfo` through `CachedRowSet`, which native builds lack (`MissingResourceException`), so indexes come from `sys.indexes`. JVM tests cannot see this: only the CI server job runs the native binary against SQL Server.
 - DuckDB rejects a multi-row insert whose rows reference each other.
 
 ## Ideas not built

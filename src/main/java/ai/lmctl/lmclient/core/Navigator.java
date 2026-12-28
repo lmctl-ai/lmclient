@@ -699,7 +699,19 @@ public final class Navigator {
         if (table.type.contains("VIEW")) return List.of();
         Map<String, TreeMap<Integer, String>> columns = new TreeMap<>();
         Map<String, String> filters = new LinkedHashMap<>();
-        try (ResultSet rs = database.connection().getMetaData().getIndexInfo(database.connection().getCatalog(), table.id.schema(), table.id.name(), true, true)) {
+        // The SQL Server driver answers getIndexInfo through the JDK's CachedRowSet, which native builds do not contain.
+        if (sqlServer())
+            for (List<Object> row : database.query("""
+                    SELECT i.name, k.key_ordinal, c.name, i.filter_definition FROM sys.indexes i
+                    JOIN sys.index_columns k ON k.object_id = i.object_id AND k.index_id = i.index_id AND k.key_ordinal > 0
+                    JOIN sys.columns c ON c.object_id = k.object_id AND c.column_id = k.column_id
+                    JOIN sys.objects o ON o.object_id = i.object_id JOIN sys.schemas s ON s.schema_id = o.schema_id
+                    WHERE i.is_unique = 1 AND s.name = ? AND o.name = ?""", List.of(table.id.schema(), table.id.name()), 1_000_000).rows()) {
+                String name = String.valueOf(row.get(0));
+                columns.computeIfAbsent(name, k -> new TreeMap<>()).put(((Number) row.get(1)).intValue(), String.valueOf(row.get(2)));
+                if (row.get(3) != null) filters.put(name, String.valueOf(row.get(3)));
+            }
+        else try (ResultSet rs = database.connection().getMetaData().getIndexInfo(database.connection().getCatalog(), table.id.schema(), table.id.name(), true, true)) {
             while (rs.next()) {
                 String name = rs.getString("INDEX_NAME"), column = rs.getString("COLUMN_NAME");
                 if (name == null || column == null || rs.getBoolean("NON_UNIQUE")) continue;
