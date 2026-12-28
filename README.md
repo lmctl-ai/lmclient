@@ -77,6 +77,8 @@ Database navigation follows primary and foreign keys without writing SQL; see
 lmclient db tables --url jdbc:sqlite:app.db --sort rows --exact
 lmclient db head orders --url jdbc:sqlite:app.db --limit 3
 lmclient db follow orders --url jdbc:sqlite:app.db --where id=1042 --to order_line,product
+lmclient db join product.name --url jdbc:sqlite:app.db --where customer.id=7
+lmclient db dump --url jdbc:sqlite:app.db --output schema.json
 ```
 
 AWS services are covered by the sibling repository lmaws; HTTP APIs and LLM

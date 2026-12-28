@@ -43,7 +43,7 @@ final class ResultFormats {
         return quote(String.valueOf(v));
     }
     /** JSON strings escape every control code point; non-finite numbers are emitted as null. */
-    private static String quote(String s) {
+    static String quote(String s) {
         StringBuilder out = new StringBuilder("\"");
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);

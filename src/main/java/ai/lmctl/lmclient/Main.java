@@ -202,7 +202,7 @@ public final class Main {
             lmclient --url JDBC_URL --metadata schemas|tables|views|columns|keys|foreign_keys|indexes [--table NAME]
             lmclient --url JDBC_URL --explain SQL
             lmclient --url JDBC_URL --diff-url OTHER_JDBC_URL
-            lmclient db tables|describe|head|refs|related|follow|path|find|profile|graph ...   (navigate a database; lmclient db --help)
+            lmclient db tables|describe|head|refs|related|follow|join|path|find|profile|graph|dump ...   (navigate a database; lmclient db --help)
             lmclient --lmcode BYTECODE [--dry-run] | --lmcode-schema | --lmcode-signatures
             lmclient --drivers | --driver-test | --version | --notices
             lmclient redis|mail|queue|mqtt|mongo ...   (protocol areas; see docs/areas/)

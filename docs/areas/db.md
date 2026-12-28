@@ -17,8 +17,10 @@ DuckDB.
 | `db refs TABLE` | Foreign keys held by the table (`out`) and pointing at it (`in`) |
 | `db related TABLE [--where COND]... [--all]` | For the selected rows, how many rows sit behind each foreign key |
 | `db follow TABLE [--where COND]... --to STEP[,STEP...]` | The related rows themselves, any number of hops away |
-| `db path TABLE TABLE [--limit N]` | Shortest foreign key paths, each with a ready-to-run join |
+| `db join FIELDS [--where TABLE.COND]... [--via CHAIN]... [--avoid NAMES] [--brief]` | The fields you want, given the fields you know |
+| `db path TABLE TABLE [--avoid NAMES] [--limit N]` | Shortest foreign key paths, each with a ready-to-run join |
 | `db graph [TABLE] [--depth N] [--format mermaid]` | Foreign keys as edges, or as a Mermaid ER diagram |
+| `db dump [--schema S] [--rows exact\|estimate\|none] [--output FILE]` | The whole schema with its constraints, plus row counts, as JSON |
 
 - `COND` is `COLUMN=VALUE`, or `!=`, `<`, `<=`, `>`, `>=`, `COLUMN~LIKE_PATTERN`,
   or `'COLUMN is [not] null'`. Repeated `--where` options are combined with AND.
@@ -27,6 +29,48 @@ DuckDB.
   `TABLE:FK:out` for the parent or `TABLE:FK:in` for the children.
 - `TABLE` is `NAME` or `SCHEMA.NAME`. Exact case wins, then a unique
   case-insensitive match; the connection's current schema breaks ties.
+
+## Join by naming fields
+
+`db join` takes the tables or fields wanted and the conditions known, finds the
+foreign key path between them, and runs the join:
+
+```sh
+lmclient db join order_line --where customer.email=ann@example.com
+lmclient db join order_line.quantity,product.name --where customer.id=7 --brief
+```
+
+- `FIELDS` is a comma-separated list of `TABLE` (all of its columns) or
+  `TABLE.COLUMN`. Conditions and `--order` always use `TABLE.COLUMN`.
+- The output has the wanted fields, every field of the tables in the conditions,
+  and the key fields along the path. `--brief` keeps only the wanted fields and the
+  condition fields. Columns are labelled `table.column`.
+- The joins used are listed on stderr, or under `joins` and `sql` in JSON.
+  `--format sql` prints the statement without running it.
+- When several paths are equally short, nothing is guessed: the command fails and
+  prints each one as a `--via` option to copy. `--via` is a chain that starts at a
+  table and continues with `STEP`s; repeat it for branches.
+- `--avoid` removes foreign keys by name, by key column or by table. It suits audit
+  columns that connect everything, such as `--avoid created_by,updated_by`.
+- The shortest path is not always the meaningful one. Check the listed joins.
+- Joins are inner joins, so rows without a match are left out, and a row repeats
+  once per match. Each table is joined once; use `follow` for self references.
+
+## Dump
+
+`db dump` writes one JSON document. `tables` holds the structure: columns with
+types and defaults, primary keys, foreign keys, unique constraints and indexes, and
+check constraints. `snapshot` holds the row counts and when they were taken. They
+describe that moment only, so compare dumps by `tables`:
+
+```json
+{"format": "lmclient.schema/1", "product": "PostgreSQL",
+ "tables": [{"table": "public.orders", "type": "TABLE", "columns": [], "primary_key": ["id"],
+             "foreign_keys": [], "unique": [], "checks": []}],
+ "snapshot": {"taken_at": "2026-12-28T04:00:00Z", "row_counts": "exact", "rows": {"public.orders": 1042}}}
+```
+
+Views are listed without a count. SQLite does not report check constraints.
 
 ## A typical session
 
@@ -43,7 +87,8 @@ lmclient db path customer product
 ## Output
 
 `--format` is `table` (default), `record` (one line per column, for wide tables),
-`csv` or `json`. JSON uses the shared envelope, and errors use it too:
+`csv` or `json`. JSON uses the shared envelope, and errors use it too
+(a successful `dump` is the bare document):
 
 ```json
 {"ok":true,"result":{"truncated":false,"rows":[{"id":1}]}}

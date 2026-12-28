@@ -18,8 +18,11 @@ from jvm_noise import java_command, strip_jvm_noise
 if len(sys.argv) != 2:
     raise SystemExit("usage: test-db.py PATH_TO_LMCLIENT_OR_JAR")
 COMMAND = java_command(sys.argv[1])
+# The suite is hundreds of short JVM runs. The fast compiler, a heap that already fits the default budget
+# (so lmclient does not restart itself) and a shared class archive halve its time. Native binaries ignore these.
+JAVA_OPTIONS = "-XX:TieredStopAtLevel=1 -Xmx2g"
 SETUP = """
-CREATE TABLE site(id INTEGER PRIMARY KEY, name VARCHAR(40) NOT NULL, opened DATE);
+CREATE TABLE site(id INTEGER PRIMARY KEY, name VARCHAR(40) NOT NULL UNIQUE, opened DATE, CHECK(id > 0));
 CREATE TABLE agent(id INTEGER PRIMARY KEY, name VARCHAR(40), home_site INTEGER, work_site INTEGER, boss INTEGER,
   CONSTRAINT fk_home FOREIGN KEY(home_site) REFERENCES site(id),
   CONSTRAINT fk_work FOREIGN KEY(work_site) REFERENCES site(id),
@@ -37,8 +40,7 @@ INSERT INTO activity VALUES(1,1,1),(2,1,1),(3,1,2),(4,2,1),(5,NULL,1),(6,NULL,1)
 """
 
 def invoke(url, *args, env=None):
-    # Many short JVM runs: the C1 compiler alone halves the suite. Native binaries ignore this.
-    environment = {**os.environ, "JAVA_TOOL_OPTIONS": "-XX:TieredStopAtLevel=1", **(env or {})}
+    environment = {**os.environ, "JAVA_TOOL_OPTIONS": JAVA_OPTIONS, **(env or {})}
     process = subprocess.run(COMMAND + list(args) + ["--url", url], text=True, encoding="utf-8",
                              capture_output=True, timeout=90, env=environment)
     return process.returncode, process.stdout, strip_jvm_noise(process.stderr)
@@ -87,6 +89,26 @@ def listing(engine, ok, rows, usage, base, scope, raw):
     assert [r["id"] for r in rows("head", "agent", "--where", "boss is null")] == [1]
     assert [r["id"] for r in rows("head", "agent", "--where", "boss is not null", "--where", "id!=2")] == [3]
     assert [r["id"] for r in rows("head", "site", "--where", "opened>2020-12-31")] == [2]
+
+    code, out, err = raw("db", "dump", *scope)
+    assert code == 0, (engine, out, err)
+    dump = json.loads(out)
+    dumped = {base(t["table"]): t for t in dump["tables"]}
+    lower = lambda values: [v.lower() for v in values]
+    assert list(dump) == ["format", "product", "tables", "snapshot"] and set(dumped) == set(tables), (engine, set(dumped))
+    assert {base(n): c for n, c in dump["snapshot"]["rows"].items()} == {"site": 3, "agent": 3, "shift": 3, "activity": 11, "lonely": 0}
+    assert lower(dumped["shift"]["primary_key"]) == ["agent_id", "slot"] and len(dumped["agent"]["foreign_keys"]) == 3
+    key = dumped["activity"]["foreign_keys"][0]
+    assert (lower(key["columns"]), base(key["references"]), lower(key["referenced_columns"])) == (["agent_id", "slot"], "shift", ["agent_id", "slot"]), (engine, key)
+    assert ["name"] in [lower(u["columns"]) for u in dumped["site"]["unique"]] and dumped["agent"]["unique"] == [], (engine, dumped["site"])
+    if engine == "sqlite":
+        assert "does not report check constraints" in err
+    else:
+        assert any("id" in c.lower() and "0" in c for c in dumped["site"]["checks"]), (engine, dumped["site"])
+    # Structure must not depend on the data, so dumps can be compared.
+    again = json.loads(raw("db", "dump", "--rows", "none", *scope)[1])
+    assert again["tables"] == dump["tables"] and again["snapshot"]["rows"] == {}
+    usage("--rows must be", "dump", "--rows", "some")
 
     if engine in ("h2", "postgres", "sqlserver"):  # The other engines return null for a division by zero.
         assert raw("--sql", "CREATE VIEW broken AS SELECT id FROM site WHERE 1 / (id - id) = 1")[0] == 0
@@ -143,10 +165,41 @@ def finding(engine, ok, rows, usage, base, scope, raw):
     usage("requires --to", "follow", "site")
     return 3
 
-PARTS = {"listing": listing, "following": following, "paths": finding}
+def joining(engine, ok, rows, usage, base, scope, raw):
+    # The condition reaches agent through shift's composite key; shift itself only contributes its key.
+    page = ok("join", "activity", "--where", "agent.name=Ann", "--order", "activity.id")
+    joined = [{k.lower(): v for k, v in row.items()} for row in page["rows"]]
+    assert [r["activity.id"] for r in joined] == [1, 2, 3] and len(page["joins"]) == 2, (engine, page)
+    assert {"agent.boss", "shift.agent_id", "shift.slot"} <= set(joined[0]) and "shift.label" not in joined[0], (engine, joined[0])
+    brief = rows("join", "activity.id", "--where", "agent.name=Ann", "--brief", "--limit", "1")
+    assert [set(r) for r in brief] == [{"activity.id", "agent.name"}], (engine, brief)
+    usage("several shortest paths", "join", "agent", "--where", "site.id=2")
+    ids = lambda *args: sorted(r["agent.id"] for r in rows("join", "agent.id", *args))
+    keys = {r["columns"].lower(): r["fk"] for r in rows("refs", "agent") if r["direction"] == "out"}
+    assert ids("--where", "site.id=2", "--via", "agent,site:" + keys["home_site"]) == [3]
+    assert ids("--where", "site.id=2", "--via", "site,agent:" + keys["work_site"]) == [2, 3]
+    assert ids("--where", "site.id=2", "--avoid", "home_site") == [2, 3]
+    # shift is nearest to agent, so joining agent first keeps every step unambiguous.
+    three = rows("join", "site.name,shift.slot", "--where", "agent.id=2", "--avoid", "home_site", "--brief")
+    assert [(r["site.name"], r["shift.slot"]) for r in three] == [("Austin", 1)], (engine, three)
+    assert [r["agent.name"] for r in rows("join", "agent.name", "--where", "agent.boss is null")] == ["Ann"]
+    code, out, err = raw("db", "join", "shift.label", "--where", "agent.name!=O'Neil", "--where", "shift.slot=2", "--brief", "--format", "sql")
+    assert code == 0 and "'O''Neil'" in out and "joined" in err, (engine, out, err)
+    code, out, err = raw("--sql", out, "--format", "csv")
+    assert code == 0 and out.splitlines()[1:] == ["late,Ann,2"], (engine, out, err)
+    usage("no foreign key path", "join", "lonely", "--where", "site.id=1")
+    usage("matches no foreign key", "join", "agent", "--avoid", "nothing")
+    usage("TABLE.COLUMN", "join", "agent", "--where", "id=1")
+    assert rows("path", "agent", "site", "--avoid", keys["home_site"])[0]["hops"] == 1
+    return 2
+
+PARTS = {"listing": listing, "following": following, "paths": finding, "joins": joining}
 
 with tempfile.TemporaryDirectory(prefix="lmclient-db-") as directory:
     root = Path(directory).as_posix()
+    if "-jar" in COMMAND:
+        JAVA_OPTIONS += f" -XX:+AutoCreateSharedArchive -XX:SharedArchiveFile={root}/classes.jsa"
+        invoke("jdbc:h2:mem:warm", "db", "tables")  # Writes the archive before the parallel runs read it.
     # Every part owns its database, so all of them run at once.
     jobs = [job for part in PARTS for job in (
         (part, "sqlite", f"jdbc:sqlite:{root}/{part}.sqlite"),

@@ -29,7 +29,7 @@ public final class Navigator {
         @Override public String toString() { return schema == null || schema.isEmpty() ? name : schema + "." + name; }
         @Override public int compareTo(TableId other) { return toString().compareTo(other.toString()); }
     }
-    public record Col(String name, int jdbcType, String typeName, Integer size, boolean nullable) {}
+    public record Col(String name, int jdbcType, String typeName, Integer size, boolean nullable, String defaultValue) {}
     /** One foreign key constraint: {@code child.childColumns -> parent.parentColumns}. */
     public record Fk(String name, TableId child, List<String> childColumns, TableId parent, List<String> parentColumns) {}
     /** One traversal of a foreign key. {@code out} means the starting table holds the key. */
@@ -50,6 +50,7 @@ public final class Navigator {
     }
 
     private static final Set<String> KINDS = Set.of("TABLE", "BASE TABLE", "VIEW", "PARTITIONED TABLE", "MATERIALIZED VIEW", "FOREIGN TABLE");
+    private static final String WHERE_HELP = "--where takes COLUMN=VALUE, !=, <, <=, >, >=, ~ (LIKE) or 'COLUMN is [not] null'";
     private static final Pattern NULL_TEST = Pattern.compile("(?i)^\\s*(\\S+)\\s+is\\s+(not\\s+)?null\\s*$");
     private static final Pattern COMPARISON = Pattern.compile("(?s)^\\s*([^=!<>~]+?)\\s*(!=|>=|<=|=|>|<|~)(.*)$");
 
@@ -105,10 +106,11 @@ public final class Navigator {
             while (rs.next()) {
                 Table table = tables.get(new TableId(rs.getString("TABLE_SCHEM"), rs.getString("TABLE_NAME")));
                 if (table == null) continue;
+                String defaultValue = rs.getString("COLUMN_DEF"); // Read first: some drivers stream this column.
                 int size = rs.getInt("COLUMN_SIZE");
                 Integer width = rs.wasNull() ? null : size;
                 Col column = new Col(rs.getString("COLUMN_NAME"), rs.getInt("DATA_TYPE"), rs.getString("TYPE_NAME"),
-                        width, rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls);
+                        width, rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls, defaultValue);
                 table.columns.put(column.name(), column);
             }
         }
@@ -356,22 +358,9 @@ public final class Navigator {
     }
 
     /** Every shortest foreign-key path between two tables, up to {@code limit}, with a ready-to-run join. */
-    public Page path(TableId from, TableId to, int limit) {
+    public Page path(TableId from, TableId to, List<String> avoid, int limit) {
         if (from.equals(to)) throw new IllegalArgumentException("path needs two different tables");
-        Map<TableId, List<Hop>> edges = new LinkedHashMap<>();
-        for (Fk fk : foreignKeys) if (!fk.child().equals(fk.parent())) {
-            edges.computeIfAbsent(fk.child(), k -> new ArrayList<>()).add(new Hop(fk, true));
-            edges.computeIfAbsent(fk.parent(), k -> new ArrayList<>()).add(new Hop(fk, false));
-        }
-        // Distances to the destination, then walk only edges that get strictly closer.
-        Map<TableId, Integer> distance = new LinkedHashMap<>(Map.of(to, 0));
-        ArrayDeque<TableId> queue = new ArrayDeque<>(List.of(to));
-        while (!queue.isEmpty()) {
-            TableId at = queue.remove();
-            for (Hop hop : edges.getOrDefault(at, List.of())) if (distance.putIfAbsent(hop.to(), distance.get(at) + 1) == null) queue.add(hop.to());
-        }
-        List<List<Hop>> paths = new ArrayList<>();
-        if (distance.containsKey(from)) walk(from, distance, edges, new ArrayList<>(), paths, limit + 1);
+        List<List<Hop>> paths = shortest(from, Set.of(to), edges(avoid), limit + 1);
         boolean truncated = paths.size() > limit;
         List<List<Object>> rows = new ArrayList<>();
         for (List<Hop> path : paths.subList(0, Math.min(limit, paths.size()))) {
@@ -384,6 +373,36 @@ public final class Navigator {
             rows.add(List.of((long) path.size(), steps.toString(), sql.toString()));
         }
         return new Page(new Database.QueryResult(List.of("hops", "path", "sql"), rows, -1), truncated);
+    }
+    /** Joinable foreign keys by table, without self references and anything named in {@code avoid}. */
+    private Map<TableId, List<Hop>> edges(List<String> avoid) {
+        Set<String> unused = new LinkedHashSet<>(avoid);
+        Map<TableId, List<Hop>> edges = new LinkedHashMap<>();
+        for (Fk fk : foreignKeys) {
+            boolean skip = false;
+            for (String name : avoid) if (fk.name().equalsIgnoreCase(name) || fk.childColumns().stream().anyMatch(name::equalsIgnoreCase)
+                    || matches(name, true).stream().anyMatch(id -> id.equals(fk.child()) || id.equals(fk.parent()))) { skip = true; unused.remove(name); }
+            if (skip || fk.child().equals(fk.parent())) continue;
+            edges.computeIfAbsent(fk.child(), k -> new ArrayList<>()).add(new Hop(fk, true));
+            edges.computeIfAbsent(fk.parent(), k -> new ArrayList<>()).add(new Hop(fk, false));
+        }
+        if (!unused.isEmpty()) throw new IllegalArgumentException("--avoid matches no foreign key, key column or table: " + String.join(", ", unused));
+        return edges;
+    }
+
+    /** Every shortest path from one table to the nearest of several, up to {@code limit}. */
+    private static List<List<Hop>> shortest(TableId from, Set<TableId> targets, Map<TableId, List<Hop>> edges, int limit) {
+        // Distances to the nearest target, then walk only edges that get strictly closer.
+        Map<TableId, Integer> distance = new LinkedHashMap<>();
+        ArrayDeque<TableId> queue = new ArrayDeque<>(targets);
+        targets.forEach(id -> distance.put(id, 0));
+        while (!queue.isEmpty()) {
+            TableId at = queue.remove();
+            for (Hop hop : edges.getOrDefault(at, List.of())) if (distance.putIfAbsent(hop.to(), distance.get(at) + 1) == null) queue.add(hop.to());
+        }
+        List<List<Hop>> paths = new ArrayList<>();
+        if (distance.containsKey(from)) walk(from, distance, edges, new ArrayList<>(), paths, limit);
+        return paths;
     }
     private static void walk(TableId at, Map<TableId, Integer> distance, Map<TableId, List<Hop>> edges, List<Hop> path, List<List<Hop>> paths, int limit) {
         if (distance.get(at) == 0) { paths.add(List.copyOf(path)); return; }
@@ -456,6 +475,263 @@ public final class Navigator {
     }
     private static String entity(Object name) { return "\"" + String.valueOf(name).replace("\"", "'") + "\""; }
 
+    // ---- join: tables and fields wanted, given tables and fields known
+
+    /** Rows, the joins that were chosen, and the statement with its values written out. */
+    public record Joined(Page page, List<String> joins, String sql) {}
+    private record Field(TableId table, Col column) {}
+
+    /**
+     * Joins the wanted tables to the tables named in the conditions along the shortest foreign key paths.
+     * Returns the wanted fields, every field of the condition tables and the key fields along the path;
+     * {@code brief} keeps only the wanted and condition fields. Equally short paths are an error, never a guess.
+     */
+    public Joined join(List<String> wanted, List<String> where, List<String> via, List<String> avoid, String order, boolean brief, int limit, boolean execute) {
+        Set<Field> fields = new LinkedHashSet<>();
+        Set<TableId> needed = new LinkedHashSet<>();
+        for (String item : wanted) {
+            List<Field> selected = fields(item);
+            fields.addAll(selected); needed.add(selected.get(0).table());
+        }
+        List<Field> conditionFields = new ArrayList<>();
+        List<String> conditionTexts = new ArrayList<>();
+        for (String text : where) {
+            Matcher test = NULL_TEST.matcher(text), comparison = COMPARISON.matcher(text);
+            String name = test.matches() ? test.group(1) : comparison.matches() ? comparison.group(1) : null;
+            if (name == null) throw new IllegalArgumentException(WHERE_HELP);
+            Field field = field(name);
+            conditionFields.add(field);
+            conditionTexts.add(text.strip().substring(name.length()));
+            needed.add(field.table());
+        }
+        Field sort = order == null ? null : field(order.startsWith("-") ? order.substring(1) : order);
+        if (sort != null) needed.add(sort.table());
+
+        List<Hop> tree = connect(needed, via, avoid);
+        Map<TableId, String> aliases = new LinkedHashMap<>();
+        TableId root = tree.isEmpty() ? needed.iterator().next() : tree.get(0).from();
+        aliases.put(root, "s0");
+        StringBuilder from = new StringBuilder(quoted(root) + " s0");
+        List<String> joins = new ArrayList<>();
+        for (Hop hop : tree) {
+            aliases.put(hop.to(), "s" + aliases.size());
+            from.append(" JOIN ").append(quoted(hop.to())).append(' ').append(aliases.get(hop.to())).append(" ON ").append(join(hop, aliases.get(hop.from()), aliases.get(hop.to())));
+            joins.add(hop.from() + (hop.out() ? " -> " : " <- ") + hop.to() + " [" + hop.fk().name() + ": " + String.join(",", hop.fk().childColumns()) + "]");
+        }
+
+        if (brief) fields.addAll(conditionFields);
+        else {
+            for (Field field : conditionFields) for (Col column : tables.get(field.table()).columns.values()) fields.add(new Field(field.table(), column));
+            for (Hop hop : tree) {
+                for (String name : hop.fromColumns()) fields.add(new Field(hop.from(), column(hop.from(), name)));
+                for (String name : hop.toColumns()) fields.add(new Field(hop.to(), column(hop.to(), name)));
+            }
+        }
+        // Schema names appear in labels only when two joined tables share a name.
+        boolean qualify = aliases.keySet().stream().map(TableId::name).distinct().count() < aliases.size();
+        List<String> labels = new ArrayList<>(), columns = new ArrayList<>();
+        for (Field field : fields) {
+            String label = (qualify ? field.table().toString() : field.table().name()) + "." + field.column().name();
+            labels.add(label);
+            columns.add(aliases.get(field.table()) + "." + quoted(field.column().name()) + " AS " + quoted(label));
+        }
+        List<String> terms = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        for (int i = 0; i < where.size(); i++) {
+            Field field = conditionFields.get(i);
+            Condition condition = condition(field.table(), aliases.get(field.table()), List.of(field.column().name() + conditionTexts.get(i)));
+            terms.add(condition.sql()); values.addAll(condition.values());
+        }
+        String body = String.join(", ", columns) + " FROM " + from + (terms.isEmpty() ? "" : " WHERE " + String.join(" AND ", terms))
+                + (sort == null ? "" : " ORDER BY " + aliases.get(sort.table()) + "." + quoted(sort.column().name()) + (order.startsWith("-") ? " DESC" : ""));
+        String shown = inline(limited(body, limit), values);
+        if (!execute) return new Joined(null, joins, shown);
+        Page page = page(limited(body, limit + 1), values, limit);
+        return new Joined(new Page(new Database.QueryResult(labels, page.result().rows(), -1), page.truncated()), joins, shown);
+    }
+
+    /** TABLE, SCHEMA.TABLE, TABLE.COLUMN or SCHEMA.TABLE.COLUMN; a table means all of its columns. */
+    private List<Field> fields(String item) {
+        if (!matches(item, true).isEmpty() || item.indexOf('.') < 0) {
+            TableId id = resolve(item);
+            return tables.get(id).columns.values().stream().map(column -> new Field(id, column)).toList();
+        }
+        return List.of(field(item));
+    }
+    private Field field(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot < 1) throw new IllegalArgumentException("write the field as TABLE.COLUMN: " + name);
+        TableId id = resolve(name.substring(0, dot));
+        return new Field(id, column(id, name.substring(dot + 1)));
+    }
+
+    /** A join tree over the needed tables, ordered so that each hop starts at a table already joined. */
+    private List<Hop> connect(Set<TableId> needed, List<String> via, List<String> avoid) {
+        Map<TableId, List<Hop>> edges = edges(avoid);
+        List<Hop> tree = new ArrayList<>();
+        Set<TableId> joined = new LinkedHashSet<>();
+        for (String chain : via) {
+            String[] steps = chain.split(",", -1);
+            if (steps.length < 2) throw new IllegalArgumentException("--via is a chain: TABLE,STEP[,STEP...]");
+            TableId at = resolve(steps[0]);
+            attach(at, joined, tree, edges);
+            for (int i = 1; i < steps.length; i++) {
+                List<Hop> hops = steps[i].contains(":") ? List.of(hop(at, steps[i])) : only(shortest(at, Set.of(resolve(steps[i])), edges, 11), at, steps[i]);
+                for (Hop hop : hops) {
+                    if (joined.add(hop.to())) tree.add(hop);
+                    else if (tree.stream().noneMatch(used -> used.fk().equals(hop.fk()))) throw new IllegalArgumentException("--via reaches " + hop.to() + " twice; each table is joined once");
+                }
+                at = resolve(steps[i].split(":", 2)[0]);
+            }
+        }
+        // Unambiguous tables first, nearest first: each one joined can settle the path of the others.
+        List<TableId> remaining = new ArrayList<>(needed);
+        remaining.removeAll(joined);
+        if (joined.isEmpty()) attach(remaining.remove(0), joined, tree, edges);
+        while (!remaining.isEmpty()) {
+            TableId next = Collections.min(remaining, Comparator.comparingInt(id -> {
+                List<List<Hop>> paths = shortest(id, joined, edges, 2);
+                return paths.size() == 1 ? paths.get(0).size() : Integer.MAX_VALUE;
+            }));
+            attach(next, joined, tree, edges);
+            remaining.removeAll(joined);
+        }
+        return tree;
+    }
+    private void attach(TableId id, Set<TableId> joined, List<Hop> tree, Map<TableId, List<Hop>> edges) {
+        if (joined.contains(id)) return;
+        if (!joined.isEmpty()) {
+            List<Hop> path = new ArrayList<>(only(shortest(id, joined, edges, 11), id, String.join(" or ", joined.stream().map(TableId::toString).toList())));
+            Collections.reverse(path); // Found from the new table inwards; joined from the tree outwards.
+            for (Hop hop : path) { Hop outward = new Hop(hop.fk(), !hop.out()); tree.add(outward); joined.add(outward.to()); }
+        }
+        joined.add(id);
+    }
+    private static List<Hop> only(List<List<Hop>> paths, TableId from, String to) {
+        if (paths.isEmpty()) throw new IllegalArgumentException("no foreign key path connects " + from + " and " + to);
+        if (paths.size() == 1) return paths.get(0);
+        StringBuilder message = new StringBuilder("several shortest paths connect " + from + " and " + to + "; choose one:");
+        for (List<Hop> path : paths.subList(0, Math.min(10, paths.size()))) {
+            message.append("\n  --via ").append(from);
+            for (Hop hop : path) message.append(',').append(hop.to()).append(':').append(hop.fk().name()).append(hop.out() ? ":out" : ":in");
+            message.append("   (").append(String.join("; ", path.stream().map(hop -> String.join(",", hop.fk().childColumns())).toList())).append(')');
+        }
+        return fail(message + (paths.size() > 10 ? "\n  and more" : "") + "\nor drop some with --avoid");
+    }
+    private static List<Hop> fail(String message) { throw new IllegalArgumentException(message); }
+
+    /** Display form of a statement; execution always binds the values. */
+    private static String inline(String sql, List<Object> values) {
+        StringBuilder out = new StringBuilder();
+        int next = 0;
+        char quoting = 0;
+        for (char c : sql.toCharArray()) {
+            if (quoting != 0) { if (c == quoting) quoting = 0; }
+            else if (c == '"' || c == '`' || c == '\'') quoting = c;
+            else if (c == '?') {
+                Object value = values.get(next++);
+                out.append(value instanceof Number || value instanceof Boolean ? value.toString() : "'" + value.toString().replace("'", "''") + "'");
+                continue;
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
+
+    // ---- dump
+
+    /**
+     * The whole schema as one JSON document. Structure comes first and is ordered by name, so two dumps
+     * can be compared; row counts depend on the moment and sit apart under {@code snapshot}.
+     */
+    public String dump(String schema, String rows) {
+        List<Table> chosen = tables.values().stream().filter(t -> schema == null || schema.equalsIgnoreCase(t.id.schema())).toList();
+        if (chosen.isEmpty()) throw new IllegalArgumentException(schema == null ? "the database has no tables" : "no tables in schema " + schema);
+        Map<TableId, List<String>> checks = checks();
+        StringBuilder out = new StringBuilder("{\n\"format\": \"lmclient.schema/1\",\n\"product\": " + ResultFormats.quote(productName()) + ",\n\"tables\": [");
+        String separator = "\n";
+        for (Table table : chosen) {
+            out.append(separator).append("{\"table\": ").append(ResultFormats.quote(table.id.toString())).append(", \"type\": ").append(ResultFormats.quote(table.type)).append(",\n \"columns\": [");
+            separator = ",\n";
+            List<String> parts = new ArrayList<>();
+            for (Col column : table.columns.values())
+                parts.add("\n  {\"name\": " + ResultFormats.quote(column.name()) + ", \"type\": " + ResultFormats.quote(column.typeName()) + ", \"size\": " + column.size()
+                        + ", \"nullable\": " + column.nullable() + (column.defaultValue() == null ? "" : ", \"default\": " + ResultFormats.quote(column.defaultValue())) + "}");
+            out.append(String.join(",", parts)).append("],\n \"primary_key\": ").append(strings(table.primaryKey));
+            parts.clear();
+            for (Fk fk : foreignKeys) if (fk.child().equals(table.id))
+                parts.add("\n  {\"name\": " + ResultFormats.quote(fk.name()) + ", \"columns\": " + strings(fk.childColumns()) + ", \"references\": " + ResultFormats.quote(fk.parent().toString()) + ", \"referenced_columns\": " + strings(fk.parentColumns()) + "}");
+            out.append(",\n \"foreign_keys\": [").append(String.join(",", parts)).append("],\n \"unique\": [").append(String.join(",", unique(table)));
+            out.append("],\n \"checks\": ").append(strings(checks.getOrDefault(table.id, List.of()))).append('}');
+        }
+        out.append("\n],\n\"snapshot\": {\"taken_at\": ").append(ResultFormats.quote(java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()))
+                .append(", \"row_counts\": ").append(ResultFormats.quote(rows)).append(", \"rows\": {");
+        if (!rows.equals("none")) {
+            Map<TableId, Object[]> estimates = rows.equals("exact") ? Map.of() : statistics();
+            separator = "\n";
+            for (Table table : chosen) if (!table.type.contains("VIEW")) {
+                Object count = rows.equals("exact") ? count(table.id) : estimates.getOrDefault(table.id, new Object[]{null})[0];
+                out.append(separator).append("  ").append(ResultFormats.quote(table.id.toString())).append(": ").append(count);
+                separator = ",\n";
+            }
+        }
+        return out.append("\n}}\n}\n").toString();
+    }
+    private static String strings(List<String> values) { return "[" + String.join(", ", values.stream().map(ResultFormats::quote).toList()) + "]"; }
+    private String productName() {
+        try { return database.connection().getMetaData().getDatabaseProductName(); }
+        catch (SQLException e) { throw DatabaseException.from(e); }
+    }
+
+    /** Unique indexes other than the primary key, including those behind unique constraints. */
+    private List<String> unique(Table table) {
+        if (table.type.contains("VIEW")) return List.of();
+        Map<String, TreeMap<Integer, String>> columns = new TreeMap<>();
+        Map<String, String> filters = new LinkedHashMap<>();
+        try (ResultSet rs = database.connection().getMetaData().getIndexInfo(database.connection().getCatalog(), table.id.schema(), table.id.name(), true, true)) {
+            while (rs.next()) {
+                String name = rs.getString("INDEX_NAME"), column = rs.getString("COLUMN_NAME");
+                if (name == null || column == null || rs.getBoolean("NON_UNIQUE")) continue;
+                columns.computeIfAbsent(name, k -> new TreeMap<>()).put(rs.getInt("ORDINAL_POSITION"), column);
+                String filter = rs.getString("FILTER_CONDITION");
+                if (filter != null && !filter.isBlank()) filters.put(name, filter);
+            }
+        } catch (SQLException e) { warnings.add("cannot read unique indexes of " + table.id); return List.of(); }
+        if (product.contains("duckdb")) // The driver lists explicit unique indexes only, not constraints.
+            for (List<Object> row : database.query("SELECT constraint_index, unnest(constraint_column_names) FROM duckdb_constraints()"
+                    + " WHERE constraint_type = 'UNIQUE' AND database_name = current_database() AND schema_name = ? AND table_name = ?", List.of(table.id.schema(), table.id.name()), 1_000_000).rows()) {
+                TreeMap<Integer, String> parts = columns.computeIfAbsent("unique_" + row.get(0), k -> new TreeMap<>());
+                parts.put(parts.size() + 1, String.valueOf(row.get(1)));
+            }
+        List<String> found = new ArrayList<>();
+        columns.forEach((name, parts) -> {
+            List<String> names = List.copyOf(parts.values());
+            if (!names.equals(table.primaryKey) || filters.containsKey(name))
+                found.add("\n  {\"name\": " + ResultFormats.quote(name) + ", \"columns\": " + strings(names) + (filters.containsKey(name) ? ", \"where\": " + ResultFormats.quote(filters.get(name)) : "") + "}");
+        });
+        return found;
+    }
+
+    private Map<TableId, List<String>> checks() {
+        String sql;
+        if (postgres()) sql = """
+                SELECT n.nspname, c.relname, pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace WHERE k.contype = 'c' ORDER BY 1, 2, k.conname""";
+        else if (sqlServer()) sql = """
+                SELECT s.name, t.name, k.definition FROM sys.check_constraints k JOIN sys.tables t ON t.object_id = k.parent_object_id
+                JOIN sys.schemas s ON s.schema_id = t.schema_id ORDER BY 1, 2, k.name""";
+        else if (product.contains("h2")) sql = """
+                SELECT t.TABLE_SCHEMA, t.TABLE_NAME, k.CHECK_CLAUSE FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS k JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS t
+                ON t.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND t.CONSTRAINT_NAME = k.CONSTRAINT_NAME ORDER BY 1, 2, k.CONSTRAINT_NAME""";
+        else if (product.contains("duckdb")) sql = """
+                SELECT schema_name, table_name, constraint_text FROM duckdb_constraints() WHERE constraint_type = 'CHECK' AND database_name = current_database() ORDER BY 1, 2, constraint_index""";
+        else { warnings.add("this engine does not report check constraints; the dump leaves them empty"); return Map.of(); }
+        Map<TableId, List<String>> found = new LinkedHashMap<>();
+        for (List<Object> row : database.query(sql).rows())
+            found.computeIfAbsent(new TableId(String.valueOf(row.get(0)), String.valueOf(row.get(1))), k -> new ArrayList<>()).add(String.valueOf(row.get(2)));
+        return found;
+    }
+
     // ---- SQL generation
 
     private Page select(TableId id, Condition condition, String order, int limit) {
@@ -464,10 +740,15 @@ public final class Navigator {
             boolean descending = order.startsWith("-");
             orderBy = " ORDER BY t." + quoted(column(id, descending ? order.substring(1) : order).name()) + (descending ? " DESC" : "");
         }
-        int fetch = limit + 1; // One extra row tells truncation apart from an exact fit.
-        String sql = "SELECT " + (sqlServer() ? "TOP (" + fetch + ") " : "") + "t.* FROM " + quoted(id) + " t"
-                + (condition.sql().isEmpty() ? "" : " WHERE " + condition.sql()) + orderBy + (sqlServer() ? "" : " LIMIT " + fetch);
-        Database.QueryResult result = database.query(sql, condition.values(), fetch);
+        String body = "t.* FROM " + quoted(id) + " t" + (condition.sql().isEmpty() ? "" : " WHERE " + condition.sql()) + orderBy;
+        return page(limited(body, limit + 1), condition.values(), limit);
+    }
+    private String limited(String body, int rows) {
+        return sqlServer() ? "SELECT TOP (" + rows + ") " + body : "SELECT " + body + " LIMIT " + rows;
+    }
+    /** Expects a statement that fetches one extra row, which tells truncation apart from an exact fit. */
+    private Page page(String sql, List<Object> values, int limit) {
+        Database.QueryResult result = database.query(sql, values, limit + 1);
         boolean truncated = result.rows().size() > limit;
         return new Page(truncated ? new Database.QueryResult(result.columns(), result.rows().subList(0, limit), -1) : result, truncated);
     }
@@ -482,7 +763,7 @@ public final class Navigator {
                 continue;
             }
             Matcher comparison = COMPARISON.matcher(text);
-            if (!comparison.matches()) throw new IllegalArgumentException("--where takes COLUMN=VALUE, !=, <, <=, >, >=, ~ (LIKE) or 'COLUMN is [not] null'");
+            if (!comparison.matches()) throw new IllegalArgumentException(WHERE_HELP);
             Col column = column(id, comparison.group(1));
             String operator = comparison.group(2), value = comparison.group(3);
             String name = alias + "." + quoted(column.name());
