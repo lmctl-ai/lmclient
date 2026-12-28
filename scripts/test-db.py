@@ -198,8 +198,11 @@ PARTS = {"listing": listing, "following": following, "paths": finding, "joins": 
 with tempfile.TemporaryDirectory(prefix="lmclient-db-") as directory:
     root = Path(directory).as_posix()
     if "-jar" in COMMAND:
-        JAVA_OPTIONS += f" -XX:+AutoCreateSharedArchive -XX:SharedArchiveFile={root}/classes.jsa"
-        invoke("jdbc:h2:mem:warm", "db", "tables")  # Writes the archive before the parallel runs read it.
+        # Written once, then only read. A JVM that cannot use it (GraalVM 25) says so on stdout, hence no JVM log.
+        fast = JAVA_OPTIONS + " -Xlog:disable"
+        JAVA_OPTIONS = f"{fast} -XX:ArchiveClassesAtExit={root}/classes.jsa"
+        invoke("jdbc:h2:mem:warm", "db", "tables")
+        JAVA_OPTIONS = f"{fast} -XX:SharedArchiveFile={root}/classes.jsa"
     # Every part owns its database, so all of them run at once.
     jobs = [job for part in PARTS for job in (
         (part, "sqlite", f"jdbc:sqlite:{root}/{part}.sqlite"),
